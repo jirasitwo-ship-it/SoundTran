@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>คำบรรยายสดภาษาไทย</title>
+<meta name="claude:search" content="Thai live caption web app that turns speech from the microphone into large on-screen text in real time, for deaf and hard-of-hearing people. Press start, speak, and read the captions; adjust text size and switch light or dark theme. Similar to Live Caption or a speech-to-text subtitle tool.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai+Looped:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#EEF2F7; --panel:#FFFFFF; --text:#0F1B2D; --muted:#5B6B80;
+  --caption:#0F1B2D; --interim:#7A8AA0; --accent:#0B5FD6; --accent-text:#FFFFFF;
+  --stop:#C62828; --line:#CBD5E1;
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0F1B2D; --panel:#16263D; --text:#F4F1E8; --muted:#9FB0C6;
+    --caption:#FFD84A; --interim:#8C8A6A; --accent:#FFD84A; --accent-text:#0F1B2D;
+    --stop:#FF6B6B; --line:#2B3F5C; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0F1B2D; --panel:#16263D; --text:#F4F1E8; --muted:#9FB0C6;
+  --caption:#FFD84A; --interim:#8C8A6A; --accent:#FFD84A; --accent-text:#0F1B2D;
+  --stop:#FF6B6B; --line:#2B3F5C; color-scheme:dark;
+}
+html{height:100%}
+body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font-family:"Noto Sans Thai Looped","Noto Sans Thai",Tahoma,sans-serif;}
+.app{display:flex;flex-direction:column;height:100%;max-width:1100px;margin:0 auto;padding:12px 16px 16px;box-sizing:border-box;gap:12px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:1.15rem;margin:0;font-weight:700}
+#status{font-size:.95rem;color:var(--muted)}
+#status.live{color:var(--stop);font-weight:600}
+.caption{flex:1;min-height:0;overflow-y:auto;background:var(--panel);border:1px solid var(--line);
+  border-radius:12px;padding:20px 22px;line-height:1.7;font-weight:600;color:var(--caption);
+  font-size:var(--fs,40px);word-break:break-word;overflow-wrap:anywhere}
+.caption p{margin:0 0 .5em}
+.caption .interim{color:var(--interim)}
+.caption .empty{color:var(--muted);font-weight:400;font-size:1.1rem}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+button{font:inherit;font-size:1rem;padding:12px 18px;border-radius:10px;border:1px solid var(--line);
+  background:var(--panel);color:var(--text);cursor:pointer;min-height:48px}
+button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#toggle{background:var(--accent);color:var(--accent-text);border-color:transparent;font-weight:700;font-size:1.1rem;padding:12px 28px}
+#toggle.on{background:var(--stop);color:#fff}
+.size{display:flex;align-items:center;gap:8px;color:var(--muted)}
+.size input{width:140px}
+.spacer{flex:1}
+#msg{color:var(--stop);font-size:.95rem;min-height:1.2em}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>คำบรรยายสดภาษาไทย</h1>
+    <span id="status" role="status" aria-live="polite">พร้อมใช้งาน</span>
+  </header>
+
+  <div class="caption" id="caption" aria-live="polite">
+    <p class="empty">กด “เริ่มฟัง” แล้วพูด ข้อความจะขึ้นที่นี่</p>
+  </div>
+  <div id="msg" role="alert"></div>
+
+  <div class="controls">
+    <button id="toggle">เริ่มฟัง</button>
+    <label class="size">ขนาดตัวอักษร
+      <input id="size" type="range" min="20" max="96" value="40" aria-label="ขนาดตัวอักษร">
+    </label>
+    <span class="spacer"></span>
+    <button id="copy">คัดลอก</button>
+    <button id="clear">ล้างข้อความ</button>
+    <button id="theme">สลับธีม</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var cap = document.getElementById('caption');
+  var toggle = document.getElementById('toggle');
+  var statusEl = document.getElementById('status');
+  var msg = document.getElementById('msg');
+  var finals = [];
+  var interim = '';
+  var listening = false;
+  var rec = null;
+
+  function render(){
+    if(!finals.length && !interim){
+      cap.innerHTML = '<p class="empty">กด “เริ่มฟัง” แล้วพูด ข้อความจะขึ้นที่นี่</p>';
+      return;
+    }
+    var html = finals.slice(-30).map(function(t){ return '<p>'+esc(t)+'</p>'; }).join('');
+    if(interim) html += '<p class="interim">'+esc(interim)+'</p>';
+    cap.innerHTML = html;
+    cap.scrollTop = cap.scrollHeight;
+  }
+  function esc(s){ return s.replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];}); }
+  function setStatus(on){
+    listening = on;
+    toggle.textContent = on ? 'หยุดฟัง' : 'เริ่มฟัง';
+    toggle.classList.toggle('on', on);
+    statusEl.textContent = on ? 'กำลังฟัง…' : 'หยุดอยู่';
+    statusEl.classList.toggle('live', on);
+  }
+
+  if(!SR){
+    msg.textContent = 'เบราว์เซอร์นี้ไม่รองรับการแปลงเสียงเป็นข้อความ กรุณาใช้ Google Chrome หรือ Microsoft Edge';
+    toggle.disabled = true;
+    return;
+  }
+
+  function build(){
+    rec = new SR();
+    rec.lang = 'th-TH';
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = function(e){
+      var tmp = '';
+      for(var i=e.resultIndex;i<e.results.length;i++){
+        var r = e.results[i];
+        if(r.isFinal){ var t = r[0].transcript.trim(); if(t) finals.push(t); }
+        else tmp += r[0].transcript;
+      }
+      interim = tmp;
+      render();
+    };
+    rec.onerror = function(e){
+      if(e.error === 'not-allowed' || e.error === 'service-not-allowed'){
+        msg.textContent = 'ไม่ได้รับอนุญาตให้ใช้ไมโครโฟน กรุณาอนุญาตในการตั้งค่าเบราว์เซอร์ แล้วลองใหม่';
+        setStatus(false);
+      } else if(e.error === 'audio-capture'){
+        msg.textContent = 'ไม่พบไมโครโฟน กรุณาตรวจสอบอุปกรณ์';
+        setStatus(false);
+      } else if(e.error === 'network'){
+        msg.textContent = 'การเชื่อมต่ออินเทอร์เน็ตมีปัญหา การแปลงเสียงต้องใช้อินเทอร์เน็ต';
+      }
+    };
+    rec.onend = function(){
+      interim = ''; render();
+      if(listening){ try{ rec.start(); }catch(_){} }
+    };
+  }
+
+  toggle.addEventListener('click', function(){
+    msg.textContent = '';
+    if(listening){ setStatus(false); rec.stop(); return; }
+    build();
+    try{ rec.start(); setStatus(true); }catch(err){ msg.textContent = 'เริ่มฟังไม่สำเร็จ ลองใหม่อีกครั้ง'; }
+  });
+
+  document.getElementById('size').addEventListener('input', function(e){
+    cap.style.setProperty('--fs', e.target.value+'px');
+    document.querySelector('.caption').style.fontSize = e.target.value+'px';
+  });
+  document.getElementById('clear').addEventListener('click', function(){ finals=[]; interim=''; render(); });
+  document.getElementById('copy').addEventListener('click', function(){
+    var text = finals.join('\n');
+    if(!text) return;
+    if(navigator.clipboard){ navigator.clipboard.writeText(text).then(function(){ msg.textContent=''; statusEl.textContent='คัดลอกแล้ว'; }, function(){ msg.textContent='คัดลอกไม่สำเร็จ'; }); }
+  });
+  document.getElementById('theme').addEventListener('click', function(){
+    var root = document.documentElement;
+    var dark = root.getAttribute('data-theme') === 'dark' ||
+      (!root.getAttribute('data-theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    root.setAttribute('data-theme', dark ? 'light' : 'dark');
+  });
+})();
+</script>
+</body>
+</html>
